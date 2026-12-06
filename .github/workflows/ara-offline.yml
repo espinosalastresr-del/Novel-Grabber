@@ -1,6 +1,11 @@
 name: Build Ara 3D Gen offline bundle
 
 on:
+  push:
+    branches: [ara3dgen-offline]
+    paths:
+      - .github/workflows/ara-offline.yml
+      - ARA-OFFLINE-PACKAGING.md
   workflow_dispatch:
     inputs:
       ara_ref:
