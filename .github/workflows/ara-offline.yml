@@ -1,0 +1,197 @@
+name: Build Ara 3D Gen offline bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      ara_ref:
+        description: "Ara 3D Gen branch, tag, or commit (default: main)"
+        required: false
+        default: "main"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - name: Checkout packaging repository
+        uses: actions/checkout@v4
+
+      - name: Checkout Ara source
+        uses: actions/checkout@v4
+        with:
+          repository: olatunde85/3d-gen
+          ref: ${{ inputs.ara_ref }}
+          path: ara-source
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install GitHub CLI (needed by some upstream build helpers only if invoked)
+        shell: pwsh
+        run: |
+          git --version
+          node --version
+          npm --version
+
+      - name: Install dependencies and create lockfile
+        working-directory: ara-source
+        shell: pwsh
+        run: |
+          npm install --no-audit --no-fund
+
+      - name: Download and build character assets
+        working-directory: ara-source
+        shell: pwsh
+        run: |
+          npm run setup-assets
+
+      - name: Fetch upstream site media
+        working-directory: ara-source
+        shell: pwsh
+        run: |
+          npm run media:fetch
+
+      - name: Build all Ara web applications
+        working-directory: ara-source
+        shell: pwsh
+        run: |
+          npm run build
+
+      - name: Verify generated multi-page application
+        working-directory: ara-source
+        shell: pwsh
+        run: |
+          $required = @(
+            "dist/index.html",
+            "dist/app/index.html",
+            "dist/studio/index.html",
+            "dist/play/index.html",
+            "dist/educate/index.html",
+            "dist/characters/index.html",
+            "dist/developers/index.html",
+            "dist/docs/index.html"
+          )
+          $missing = $required | Where-Object { -not (Test-Path $_) }
+          if ($missing) { throw "Missing expected offline pages: $($missing -join ', ')" }
+          if (-not (Test-Path "dist/assets")) { throw "Built asset directory is missing." }
+          "Verified $($required.Count) application entry points."
+
+      - name: Add offline launcher and documentation
+        shell: pwsh
+        run: |
+          $out = "ara-source/dist"
+          @'
+          @echo off
+          setlocal
+          cd /d "%~dp0"
+          where node >nul 2>nul
+          if errorlevel 1 (
+            echo Node.js was not found in PATH. Install Node.js 20 or newer.
+            pause
+            exit /b 1
+          )
+          node "%~dp0offline-server.cjs"
+          '@ | Set-Content -Encoding ascii "$out\START-ARA-OFFLINE.bat"
+          @'
+          const http = require("node:http");
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const root = __dirname;
+          const types = {".html":"text/html; charset=utf-8",".js":"text/javascript; charset=utf-8",".mjs":"text/javascript; charset=utf-8",".css":"text/css; charset=utf-8",".json":"application/json; charset=utf-8",".wasm":"application/wasm",".glb":"model/gltf-binary",".gltf":"model/gltf+json",".bin":"application/octet-stream",".png":"image/png",".jpg":"image/jpeg",".jpeg":"image/jpeg",".webp":"image/webp",".svg":"image/svg+xml",".mp4":"video/mp4",".woff2":"font/woff2"};
+          const server = http.createServer((req,res) => {
+            let pathname;
+            try { pathname = decodeURIComponent(new URL(req.url, "http://localhost").pathname); }
+            catch { res.writeHead(400); return res.end("Bad request"); }
+            if (pathname === "/") pathname = "/index.html";
+            let file = path.resolve(root, "." + pathname);
+            if (!file.startsWith(root + path.sep) && file !== root) { res.writeHead(403); return res.end("Forbidden"); }
+            try { if (fs.statSync(file).isDirectory()) file = path.join(file, "index.html"); }
+            catch {}
+            fs.readFile(file, (err,data) => {
+              if (err) { res.writeHead(404, {"Content-Type":"text/plain; charset=utf-8"}); return res.end("Not found"); }
+              res.writeHead(200, {"Content-Type":types[path.extname(file).toLowerCase()] || "application/octet-stream","Cache-Control":"no-cache","X-Content-Type-Options":"nosniff"});
+              res.end(data);
+            });
+          });
+          server.listen(4173, "127.0.0.1", () => {
+            console.log("Ara 3D Gen offline: http://127.0.0.1:4173/");
+            console.log("Keep this window open. Press Ctrl+C to stop.");
+            require("node:child_process").exec('start "" "http://127.0.0.1:4173/"');
+          });
+          '@ | Set-Content -Encoding utf8 "$out\offline-server.cjs"
+          @'
+          ARA 3D GEN — OFFLINE BUNDLE
+          ==========================
+          Built from the official upstream source: https://github.com/olatunde85/3d-gen
+          This package contains the built static website and locally bundled public assets.
+          
+          REQUIREMENTS
+          - Windows 10 x64
+          - Node.js 20 or newer already installed and available in PATH
+          - No npm install, Git, or internet connection required on the target PC
+          
+          START
+          1. Extract the complete ZIP to a local folder.
+          2. Double-click START-ARA-OFFLINE.bat.
+          3. Keep the terminal window open while using Ara.
+          4. Open http://127.0.0.1:4173/ if the browser does not open automatically.
+          
+          APPLICATIONS
+          Landing page, Builder (/app/), Studio (/studio/), Play (/play/), Educate (/educate/),
+          Characters (/characters/), Developers (/developers/), and generated documentation (/docs/).
+          
+          OFFLINE LIMITATIONS
+          This package only makes locally built code and downloaded assets available offline.
+          Features requiring third-party accounts, remote APIs, online publishing, cloud services,
+          external model endpoints, or remote websites cannot work without those services.
+          
+          The upstream build is not modified. This packaging layer adds a local static-file server.
+          See UPSTREAM-LICENSES and the upstream repository for component licenses.
+          '@ | Set-Content -Encoding utf8 "$out\README-OFFLINE.txt"
+          Copy-Item "ara-source\LICENSE" "$out\UPSTREAM-LICENSE.txt" -ErrorAction SilentlyContinue
+          @'
+          # Ara 3D Gen Offline Bundle
+          
+          This bundle is generated from the official `olatunde85/3d-gen` repository.
+          The GitHub Actions workflow checks out the upstream source, installs build dependencies
+          on a Windows runner, downloads MakeHuman assets and media, builds the complete multi-page
+          site, verifies the expected application entry points, and packages the static output.
+          
+          The target PC needs only Windows 10 x64 and an existing Node.js installation.
+          The included local server uses Node's built-in HTTP module; it does not use npm packages.
+          
+          ## Scope
+          Includes the upstream static applications and locally generated/downloaded assets.
+          It does not make online APIs, cloud accounts, remote publishing, or external services
+          available offline.
+          
+          ## Integrity
+          The workflow generates SHA256SUMS.txt next to the ZIP artifact.
+          '@ | Set-Content -Encoding utf8 "$out\PACKAGING-NOTES.md"
+          Get-ChildItem $out -File -Recurse | Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $($_.Path.Substring((Resolve-Path $out).Path.Length + 1))" } |
+            Set-Content -Encoding ascii "$out\SHA256SUMS.txt"
+
+      - name: Package offline distribution
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "ara-source\dist\*" -DestinationPath "Ara3DGen-Windows10-x64-Offline.zip" -CompressionLevel Optimal
+          Get-FileHash "Ara3DGen-Windows10-x64-Offline.zip" -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  Ara3DGen-Windows10-x64-Offline.zip" } |
+            Set-Content -Encoding ascii "Ara3DGen-Windows10-x64-Offline.zip.sha256"
+
+      - name: Upload offline bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ara3DGen-Windows10-x64-Offline
+          path: |
+            Ara3DGen-Windows10-x64-Offline.zip
+            Ara3DGen-Windows10-x64-Offline.zip.sha256
+          if-no-files-found: error
+          retention-days: 30
